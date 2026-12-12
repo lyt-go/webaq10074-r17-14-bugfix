@@ -57,3 +57,36 @@ export function measureReader(preview, notice) {
     }
   });
 }
+
+// 复测专用：同时与明确期限赛跑。期限先到即返回 null（复测按超时记未通过），
+// 迟到的实际读者页即使之后返回，也不再改变这次复测结论。
+export function measureReaderWithin(preview, notice, deadlineMs) {
+  const readerUrl = new URL('./release-notice.html', location.href);
+  readerUrl.searchParams.set('version', notice.version);
+  const frame = document.createElement('iframe');
+  frame.title = '实际读者页复测';
+  frame.width = '100%';
+  frame.height = '320';
+  frame.src = readerUrl.href;
+  return new Promise(resolve => {
+    let settled = false;
+    const deadline = setTimeout(() => finish(null), deadlineMs);
+    const timeout = setTimeout(() => finish(null), CHECK_TIMEOUT_MS);
+    frame.addEventListener('load', () => {
+      try {
+        finish(inspectReader(frame, readerUrl, notice));
+      } catch {
+        finish(null);
+      }
+    }, { once: true });
+    preview.replaceChildren(frame);
+
+    function finish(result) {
+      if (settled) return;
+      settled = true;
+      clearTimeout(deadline);
+      clearTimeout(timeout);
+      resolve(result);
+    }
+  });
+}

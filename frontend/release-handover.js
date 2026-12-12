@@ -3,8 +3,13 @@ import { renderBulletin } from './bulletin.js';
 import { readClosingSheet } from './dispatch-store.js';
 import { downloadJSON } from './json-download.js';
 import { retirementReceipt } from './station-retirement.js';
-import { confirmDelivery, findDelivery, readDelivery } from './handover-store.js';
+import { confirmDelivery, findClaim, claimHistory, findDelivery, readDelivery } from './handover-store.js';
 import { siteNotice, setSiteNotice, clearSiteNotice, SITE_NOTICES } from './site-notice-store.js';
+import {
+  approveActivationRequest, describeActivationRequest, findActivationRequest,
+  openActivationRequest, rejectActivationRequest,
+} from './activation-request-store.js';
+import { describeRecheckVerdict, failedRecheckVerdict, readRecheckVerdict } from './recheck-verdict-store.js';
 
 const selection = document.querySelector('#delivery');
 const receiver = document.querySelector('#receiver');
@@ -24,11 +29,23 @@ const retirementDetails = document.querySelector('#retire-summary-details');
 const retire = document.querySelector('#retire-closed-dispatch');
 const retirementResult = document.querySelector('#retire-result');
 const retirementDownload = document.querySelector('#download-retire-receipt');
+const openActivation = document.querySelector('#open-activation');
+const activationLookup = document.querySelector('#activation-lookup');
+const activationIdInput = document.querySelector('#activation-request-id');
+const activationStatus = document.querySelector('#activation-request-status');
+const activationDetail = document.querySelector('#activation-request-detail');
+const activationApprove = document.querySelector('#activation-approve');
+const activationReject = document.querySelector('#activation-reject');
+const claimLookup = document.querySelector('#claim-lookup');
+const claimIdInput = document.querySelector('#claim-id');
+const claimLookupStatus = document.querySelector('#claim-lookup-status');
+const claimHistoryList = document.querySelector('#claim-history');
 
 let pending;
 let reviewedDelivery;
 let closing;
 let retiredReceipt;
+let selectedActivationRequest;
 
 function showCurrent() {
   const record = findDelivery(receiver.value.trim());
@@ -53,9 +70,16 @@ function showActivation() {
   shuttleDeskLink.hidden = !site;
   shuttleDeskLink.href = `./site-shuttle-desk.html?${new URLSearchParams({ site })}`;
   start.disabled = !reviewedDelivery;
+  openActivation.disabled = !reviewedDelivery;
   stop.disabled = !active;
   siteStatus.textContent = active ? `正在使用 ${active.version}，启用时间 ${active.activatedAt}。` : '本站尚无现行指引。';
+  const failed = reviewedDelivery && failedRecheckVerdict(reviewedDelivery);
+  if (failed) {
+    siteStatus.textContent += ` ${describeRecheckVerdict(failed)}`;
+  }
   retire.disabled = !active || !closing?.stations.some(station => station.site === site);
+  renderClaimHistory();
+  renderActivationRequest();
 }
 
 selection.addEventListener('change', async () => {
@@ -93,9 +117,14 @@ accept.addEventListener('click', () => {
 document.querySelector('#find-delivery').addEventListener('click', showCurrent);
 receiver.addEventListener('input', () => {
   reviewedDelivery = undefined;
+  selectedActivationRequest = undefined;
+  activationIdInput.value = '';
+  activationStatus.textContent = '';
   currentStatus.textContent = '';
   current.replaceChildren();
   retirementResult.textContent = '';
+  claimLookupStatus.textContent = '';
+  claimIdInput.value = '';
   clearRetirementDownload();
   showActivation();
 });
@@ -109,8 +138,122 @@ start.addEventListener('click', () => {
     siteStatus.textContent = '本站领取记录有更新，请核对后再启用。';
     return;
   }
-  setSiteNotice(record);
-  showActivation();
+  try {
+    setSiteNotice(record);
+    showActivation();
+  } catch (error) {
+    showActivation();
+    siteStatus.textContent = error.message;
+  }
+});
+
+function renderActivationRequest() {
+  const request = selectedActivationRequest;
+  activationApprove.disabled = !request || request.status !== '待核';
+  activationReject.disabled = !request || request.status !== '待核';
+  activationDetail.replaceChildren();
+  if (!request) return;
+  const title = document.createElement('p');
+  title.textContent = describeActivationRequest(request);
+  activationDetail.append(title);
+  const verdict = readRecheckVerdict(request.delivery);
+  if (verdict) {
+    const verdictLine = document.createElement('p');
+    verdictLine.textContent = describeRecheckVerdict(verdict);
+    activationDetail.append(verdictLine);
+  }
+  const article = document.createElement('article');
+  renderBulletin(article, request.delivery.markup);
+  activationDetail.append(article);
+}
+
+openActivation.addEventListener('click', async () => {
+  if (!reviewedDelivery || openActivation.disabled) return;
+  const record = findDelivery(reviewedDelivery.site);
+  if (!record || record.receivedAt !== reviewedDelivery.receivedAt) {
+    showCurrent();
+    activationStatus.textContent = '本站领取记录有更新，请核对后再发起启用。';
+    return;
+  }
+  try {
+    selectedActivationRequest = await openActivationRequest(record);
+    activationIdInput.value = selectedActivationRequest.id;
+    activationStatus.textContent = describeActivationRequest(selectedActivationRequest);
+    renderActivationRequest();
+  } catch (error) {
+    activationStatus.textContent = error.message;
+  }
+});
+
+activationLookup.addEventListener('submit', event => {
+  event.preventDefault();
+  const request = findActivationRequest(activationIdInput.value.trim());
+  if (!request) {
+    selectedActivationRequest = undefined;
+    activationStatus.textContent = '没有找到这笔启用请求。';
+    renderActivationRequest();
+    return;
+  }
+  selectedActivationRequest = request;
+  activationStatus.textContent = describeActivationRequest(request);
+  renderActivationRequest();
+});
+
+activationApprove.addEventListener('click', async () => {
+  if (!selectedActivationRequest || selectedActivationRequest.status !== '待核') return;
+  const request = selectedActivationRequest;
+  try {
+    const updated = await approveActivationRequest(request);
+    selectedActivationRequest = updated;
+    if (updated.status === '已启用') {
+      const record = findDelivery(request.site);
+      const matching = record && record.receivedAt === request.receivedAt
+        && record.buildId === request.delivery.buildId && record.markup === request.delivery.markup;
+      if (matching && !siteNotice(request.site)) setSiteNotice(record, updated.activatedAt);
+      activationStatus.textContent = describeActivationRequest(updated);
+    } else {
+      activationStatus.textContent = describeActivationRequest(updated);
+    }
+    showActivation();
+  } catch (error) {
+    activationStatus.textContent = error.message;
+  }
+});
+
+activationReject.addEventListener('click', async () => {
+  if (!selectedActivationRequest || selectedActivationRequest.status !== '待核') return;
+  const verdict = failedRecheckVerdict(selectedActivationRequest.delivery);
+  if (!verdict) {
+    activationStatus.textContent = '复测未通过结论尚未正式生效，不能沿原号登记未通过。';
+    return;
+  }
+  try {
+    selectedActivationRequest = await rejectActivationRequest(selectedActivationRequest, verdict);
+    activationStatus.textContent = describeActivationRequest(selectedActivationRequest);
+    renderActivationRequest();
+  } catch (error) {
+    activationStatus.textContent = error.message;
+  }
+});
+
+function renderClaimHistory() {
+  const site = receiver.value.trim();
+  const rows = site ? claimHistory(site) : [];
+  claimHistoryList.replaceChildren(...rows.map(record => {
+    const item = document.createElement('li');
+    item.textContent = `${record.claimId} · ${record.version} · 签收于 ${record.receivedAt}`;
+    return item;
+  }));
+}
+
+claimLookup.addEventListener('submit', event => {
+  event.preventDefault();
+  const record = findClaim(claimIdInput.value.trim());
+  if (!record) {
+    claimLookupStatus.textContent = '没有找到这个领取号。';
+    return;
+  }
+  claimLookupStatus.textContent = `${record.site} · ${record.version} · 构建 ${record.buildId} · 最初签收 ${record.receivedAt}`;
 });
 
 stop.addEventListener('click', () => {
@@ -184,5 +327,14 @@ retirementDownload.addEventListener('click', () => {
 });
 
 window.addEventListener('storage', event => {
-  if (event.key === SITE_NOTICES) showActivation();
+  if (!event.key || event.key === SITE_NOTICES
+      || event.key.startsWith('release-verify-desk:activation-requests')
+      || event.key.startsWith('release-verify-desk:reader-recheck-verdicts')
+      || event.key.startsWith('release-verify-desk:site-claim-history')
+      || event.key === 'release-verify-desk:site-handover') {
+    if (selectedActivationRequest) {
+      selectedActivationRequest = findActivationRequest(selectedActivationRequest.id) ?? selectedActivationRequest;
+    }
+    showActivation();
+  }
 });

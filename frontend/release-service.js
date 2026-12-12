@@ -1,7 +1,11 @@
-import { measureReader } from './reader-readiness-measurement.js';
+import { measureReader, measureReaderWithin } from './reader-readiness-measurement.js';
 import { currentNotice, currentService, prepareRollback, prepareSmokeTransfer, releaseSmokeTransfer,
   restoreService, stopService } from './reader-service-state.js';
 import { readerWatchPlans, readWatchReport, recordWatchReport } from './reader-watch-plan.js';
+import {
+  RECHECK_DEADLINE_MS, describeRecheckVerdict, readRecheckVerdict, recordRecheckObservation,
+  recordRecheckTimeout, samePublication,
+} from './recheck-verdict-store.js';
 import { downloadJSON } from './json-download.js';
 
 const state = document.querySelector('#service-state');
@@ -37,6 +41,10 @@ function showService() {
   readerLink.hidden = !notice;
   stop.disabled = !service;
   recheck.disabled = rechecking || !notice || !activeWatchPlan(service);
+  if (!rechecking && !recheckResult.dataset.verdict) {
+    const verdict = notice && readRecheckVerdict(notice);
+    if (verdict) recheckResult.textContent = describeRecheckVerdict(verdict);
+  }
   if (!notice) {
     readerLink.removeAttribute('href');
     state.textContent = service ? '原指引已经变更，等待重新检查。' : '现场尚未安排继续服务。';
@@ -105,18 +113,29 @@ recheck.addEventListener('click', async () => {
   const plan = activeWatchPlan(service);
   if (rechecking || !notice || !plan) return;
   rechecking = true;
+  delete recheckResult.dataset.verdict;
   recheckResult.textContent = '正在复测当班正式简报。';
   showService();
+  const startedAt = new Date().toISOString();
   try {
-    const observation = await measureReader(recheckPreview, notice);
-    if (!observation) throw new Error('未收到完整读者页面，未形成复测报告。');
-    const report = recordWatchReport(plan, observation);
-    if (report.approved) {
-      recheckResult.textContent = `复测通过 · ${report.elapsedMs} / ${plan.budgetMs} 毫秒。`;
+    // 与明确期限赛跑：期限内拿不到完整读者页即按超时正式记未通过，不等迟到的旧正文。
+    const observation = await measureReaderWithin(recheckPreview, notice, RECHECK_DEADLINE_MS);
+    let verdict;
+    if (observation) {
+      const report = recordWatchReport(plan, observation);
+      verdict = recordRecheckObservation(notice, plan, report, startedAt);
     } else {
-      stopService();
-      recheckResult.textContent = `复测未通过，已暂停现场服务 · ${report.elapsedMs} / ${plan.budgetMs} 毫秒。`;
+      verdict = recordRecheckTimeout(notice, plan, startedAt, RECHECK_DEADLINE_MS);
     }
+    // 复测只约束它自己的那份当班简报：现场已切到另一发布时，迟到结论不得暂停新值守。
+    const live = currentService();
+    if (!verdict.approved && live && samePublication(live, notice)) {
+      stopService();
+    }
+    recheckResult.dataset.verdict = verdict.id;
+    recheckResult.textContent = describeRecheckVerdict(verdict)
+      + (live && !samePublication(live, notice)
+        ? ` 现场已由 ${live.version} 正式接手，本次结论不影响新值守。` : '');
   } catch (error) {
     recheckResult.textContent = error.message;
   } finally {

@@ -34,6 +34,28 @@
       <output id="site-notice-status" role="status"></output>
     </section>
     <section>
+      <h2>首次启用请求</h2>
+      <p id="activation-hint">复测结论尚未生效时，先受理为待核，可凭原号在另一窗口继续办理。</p>
+      <button id="open-activation" type="button" disabled>发起首次启用（待核）</button>
+      <form id="activation-lookup">
+        <label>启用请求原号 <input id="activation-request-id" maxlength="36"></label>
+        <button type="submit">按原号查询</button>
+      </form>
+      <output id="activation-request-status" role="status"></output>
+      <article id="activation-request-detail" aria-label="启用请求详情"></article>
+      <button id="activation-approve" type="button" disabled>核对通过并正式启用</button>
+      <button id="activation-reject" type="button" disabled>凭复测未通过核对</button>
+    </section>
+    <section>
+      <h2>领取留痕</h2>
+      <form id="claim-lookup">
+        <label>领取号 <input id="claim-id" maxlength="36"></label>
+        <button type="submit">按领取号查回</button>
+      </form>
+      <output id="claim-lookup-status" role="status"></output>
+      <ul id="claim-history"></ul>
+    </section>
+    <section>
       <h2>凭结案清单退班</h2>
       <label>核销交接单 <input id="retire-delegation" type="file" accept=".json,application/json"></label>
       <button id="apply-retire-delegation" type="button">登记本站核销交接</button>
